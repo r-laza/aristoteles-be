@@ -6,13 +6,15 @@ import {
 } from '@nestjs/common';
 import {
   AcademicCycleCategory,
+  AcademicCycleType,
   AcademicCycleStatus,
+  CyclePaymentType,
   PreuniversityDueRule,
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { cyclePeriods, institutionToday } from '../payments/obligations';
-import { preuniversitySchedule } from './preuniversity';
+import { cycleInstallmentSchedule } from './preuniversity';
 
 function bodyObject(body: unknown): Record<string, unknown> {
   if (!body || typeof body !== 'object' || Array.isArray(body))
@@ -208,6 +210,21 @@ export class CyclesService {
     )
       throw new BadRequestException('Invalid cycle category');
     const category = requestedCategory as AcademicCycleCategory;
+    const requestedCycleType = input.cycleType ?? AcademicCycleType.ANNUAL;
+    if (
+      !Object.values(AcademicCycleType).includes(
+        requestedCycleType as AcademicCycleType,
+      )
+    )
+      throw new BadRequestException('Invalid cycle type');
+    const cycleType = requestedCycleType as AcademicCycleType;
+    const paymentType =
+      cycleType === AcademicCycleType.SUMMER
+        ? CyclePaymentType.INSTALLMENTS
+        : CyclePaymentType.MONTHLY;
+    const pensionDueRule = input.pensionDueRule as PreuniversityDueRule;
+    if (!Object.values(PreuniversityDueRule).includes(pensionDueRule))
+      throw new BadRequestException('Invalid pension due rule');
     const school = category === AcademicCycleCategory.SCHOOL;
     const feeId = school ? id(input.feeId) : null;
     if (!Array.isArray(input.branchIds) || !input.branchIds.length)
@@ -265,11 +282,24 @@ export class CyclesService {
           if (cycleId !== undefined && !existing) throw new NotFoundException();
           if (existing && existing.category !== category)
             throw new BadRequestException('Cycle category cannot be changed');
+          if (
+            existing &&
+            existing.cycleType !== cycleType &&
+            (await tx.enrollment.count({
+              where: { academicCycleId: existing.id },
+            })) > 0
+          )
+            throw new ConflictException({
+              code: 'CYCLE_TYPE_HAS_ENROLLMENTS',
+            });
           const data = {
             name: cycleName,
             startDate,
             endDate,
             category,
+            cycleType,
+            paymentType,
+            pensionDueRule,
             feeId,
             preuniversityFee: null,
             preuniversityInstallments: null,
@@ -868,180 +898,225 @@ export class CyclesService {
     body: unknown,
     transaction?: Prisma.TransactionClient,
   ) {
-    const input = bodyObject(body);
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      throw new BadRequestException({ code: 'ENROLLMENT_DATA_INVALID' });
+    const input = body as Record<string, unknown>;
     if ('discountAmount' in input || 'feeId' in input)
-      throw new BadRequestException('Enrollment prices are cycle-defined');
-    const studentId = id(input.studentId),
-      groupId = id(input.groupId),
-      branchId = id(input.branchId);
-    const discountPercent = money(input.discountPercent ?? 0);
-    const pensionDiscountPercent = money(input.pensionDiscountPercent ?? 0);
-    const pensionDiscountAmount = money(input.pensionDiscountAmount ?? 0);
+      throw new BadRequestException({ code: 'ENROLLMENT_DATA_INVALID' });
+    const enrollmentId = (value: unknown) => {
+      if (
+        typeof value !== 'number' ||
+        !Number.isSafeInteger(value) ||
+        value <= 0
+      )
+        throw new BadRequestException({ code: 'ENROLLMENT_DATA_INVALID' });
+      return value;
+    };
+    const enrollmentMoney = (value: unknown) => {
+      if (
+        (typeof value !== 'string' && typeof value !== 'number') ||
+        !/^\d{1,10}(\.\d{1,2})?$/.test(String(value))
+      )
+        throw new BadRequestException({
+          code: 'ENROLLMENT_PENSION_DISCOUNT_INVALID',
+        });
+      return new Prisma.Decimal(value);
+    };
+    const studentId = enrollmentId(input.studentId),
+      groupId = enrollmentId(input.groupId),
+      branchId = enrollmentId(input.branchId);
+    const discountPercent = enrollmentMoney(input.discountPercent ?? 0);
+    const pensionDiscountPercent = enrollmentMoney(
+      input.pensionDiscountPercent ?? 0,
+    );
+    const pensionDiscountAmount = enrollmentMoney(
+      input.pensionDiscountAmount ?? 0,
+    );
     const discountReason =
       input.discountReason === undefined || input.discountReason === ''
         ? null
-        : name(input.discountReason, 500);
+        : (() => {
+            if (
+              typeof input.discountReason !== 'string' ||
+              input.discountReason.trim().length > 500
+            )
+              throw new BadRequestException({
+                code: 'ENROLLMENT_DISCOUNT_REASON_INVALID',
+              });
+            return input.discountReason.trim();
+          })();
     const operation = async (tx: Prisma.TransactionClient) => {
-        const cycle = await tx.academicCycle.findUnique({
-          where: { id: cycleId },
-          include: { fee: true },
+      const cycle = await tx.academicCycle.findUnique({
+        where: { id: cycleId },
+        include: { fee: true },
+      });
+      if (!cycle) throw new NotFoundException();
+      if (cycle.status !== AcademicCycleStatus.ACTIVE)
+        throw new ConflictException({ code: 'CYCLE_NOT_ACTIVE' });
+      const student = await tx.student.findUnique({
+        where: { id: studentId },
+        select: { isActive: true },
+      });
+      if (!student || !student.isActive)
+        throw new BadRequestException({ code: 'ENROLLMENT_STUDENT_REQUIRED' });
+      const activeEnrollment = await tx.enrollment.findFirst({
+        where: {
+          studentId,
+          academicCycleId: { not: cycleId },
+          academicCycle: { status: AcademicCycleStatus.ACTIVE },
+        },
+        select: { id: true },
+      });
+      if (activeEnrollment)
+        throw new ConflictException({
+          code: 'STUDENT_ACTIVE_CYCLE_ENROLLMENT',
         });
-        if (!cycle) throw new NotFoundException();
-        if (cycle.status !== AcademicCycleStatus.ACTIVE)
-          throw new ConflictException({ code: 'CYCLE_NOT_ACTIVE' });
-        const student = await tx.student.findUnique({
-          where: { id: studentId },
-          select: { isActive: true },
-        });
-        if (!student || !student.isActive)
-          throw new BadRequestException({ code: 'ENROLLMENT_STUDENT_REQUIRED' });
-        const activeEnrollment = await tx.enrollment.findFirst({
+      const group = await tx.cycleGroup.findUnique({
+        where: { id: groupId },
+        include: { pension: true },
+      });
+      if (!group || group.academicCycleId !== cycleId)
+        throw new BadRequestException({ code: 'ENROLLMENT_GROUP_INVALID' });
+      if (
+        group.branchId !== branchId ||
+        !(await tx.academicCycleBranch.findUnique({
           where: {
-            studentId,
-            academicCycleId: { not: cycleId },
-            academicCycle: { status: AcademicCycleStatus.ACTIVE },
+            academicCycleId_branchId: { academicCycleId: cycleId, branchId },
           },
-          select: { id: true },
+        }))
+      )
+        throw new BadRequestException({ code: 'ENROLLMENT_BRANCH_INVALID' });
+      // Preuniversity enrollments have no module charge. A legacy fee
+      // relation must not block registration or affect its final amount.
+      const fee =
+        cycle.category === AcademicCycleCategory.SCHOOL ? cycle.fee : null;
+      // Validity is a calendar date in the institution's timezone.
+      const today = date(institutionToday());
+      if (
+        cycle.category === AcademicCycleCategory.SCHOOL &&
+        (!fee ||
+          fee.validFrom > today ||
+          (fee.validUntil !== null && fee.validUntil < today))
+      )
+        throw new BadRequestException({ code: 'ENROLLMENT_FEE_UNAVAILABLE' });
+      const baseAmount = fee?.amount ?? new Prisma.Decimal(0);
+      if (!discountPercent.isZero() || !pensionDiscountPercent.isZero())
+        throw new BadRequestException({
+          code: 'ENROLLMENT_PERCENTAGE_DISCOUNT_UNSUPPORTED',
         });
-        if (activeEnrollment)
-          throw new ConflictException({
-            code: 'STUDENT_ACTIVE_CYCLE_ENROLLMENT',
-          });
-        const group = await tx.cycleGroup.findUnique({
-          where: { id: groupId },
-          include: { pension: true },
+      if (!group.pension)
+        throw new BadRequestException({ code: 'ENROLLMENT_PENSION_REQUIRED' });
+      const pensionBaseAmount = group.pension.amount;
+      if (
+        pensionDiscountAmount.isNegative() ||
+        pensionDiscountAmount.greaterThan(pensionBaseAmount)
+      )
+        throw new BadRequestException({
+          code: 'ENROLLMENT_PENSION_DISCOUNT_INVALID',
         });
-        if (!group || group.academicCycleId !== cycleId)
-          throw new BadRequestException({ code: 'ENROLLMENT_GROUP_INVALID' });
+      const pensionAmount = pensionBaseAmount.minus(pensionDiscountAmount);
+      let preuniversityInstallments: number | null = null;
+      let preuniversityDueRule: PreuniversityDueRule | null = null;
+      if (cycle.cycleType === AcademicCycleType.SUMMER) {
         if (
-          group.branchId !== branchId ||
-          !(await tx.academicCycleBranch.findUnique({
-            where: {
-              academicCycleId_branchId: { academicCycleId: cycleId, branchId },
-            },
-          }))
-        )
-          throw new BadRequestException({ code: 'ENROLLMENT_BRANCH_INVALID' });
-        // Preuniversity enrollments have no module charge. A legacy fee
-        // relation must not block registration or affect its final amount.
-        const fee =
-          cycle.category === AcademicCycleCategory.SCHOOL ? cycle.fee : null;
-        // Validity is a calendar date in the institution's timezone.
-        const today = date(
-          new Intl.DateTimeFormat('en-CA', {
-            timeZone: 'America/Lima',
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-          }).format(new Date()),
-        );
-        if (
-          cycle.category === AcademicCycleCategory.SCHOOL &&
-          (!fee ||
-            fee.validFrom > today ||
-            (fee.validUntil !== null && fee.validUntil < today))
-        )
-          throw new BadRequestException({ code: 'ENROLLMENT_FEE_UNAVAILABLE' });
-        const baseAmount = fee?.amount ?? new Prisma.Decimal(0);
-        if (!discountPercent.isZero() || !pensionDiscountPercent.isZero())
-          throw new BadRequestException(
-            'Percentage discounts are not allowed for new enrollments',
-          );
-        if (!group.pension)
-          throw new BadRequestException({ code: 'ENROLLMENT_PENSION_REQUIRED' });
-        const pensionBaseAmount = group.pension.amount;
-        if (
-          pensionDiscountAmount.isNegative() ||
-          pensionDiscountAmount.greaterThan(pensionBaseAmount)
+          typeof input.preuniversityInstallments !== 'number' ||
+          !Number.isInteger(input.preuniversityInstallments) ||
+          input.preuniversityInstallments < 1 ||
+          input.preuniversityInstallments > 3
         )
           throw new BadRequestException({
-            code: 'ENROLLMENT_PENSION_DISCOUNT_INVALID',
+            code: 'ENROLLMENT_INSTALLMENTS_INVALID',
           });
-        const pensionAmount = pensionBaseAmount.minus(pensionDiscountAmount);
-        let preuniversityInstallments: number | null = null;
-        let preuniversityDueRule: PreuniversityDueRule | null = null;
-        if (cycle.category === AcademicCycleCategory.PREUNIVERSITY) {
-          preuniversityInstallments = id(input.preuniversityInstallments);
-          if (preuniversityInstallments > 3)
-            throw new BadRequestException('Invalid installment count');
-          preuniversityDueRule =
-            input.preuniversityDueRule as PreuniversityDueRule;
-          if (
-            !Object.values(PreuniversityDueRule).includes(preuniversityDueRule)
-          )
-            throw new BadRequestException('Invalid due rule');
-        }
-        const obligations =
-          cycle.category === AcademicCycleCategory.SCHOOL
-            ? cyclePeriods(cycle.startDate, cycle.endDate).map((period) => {
-                const [year, month] = period.split('-').map(Number);
-                const day = Math.min(
-                  group.pension!.dueDay,
-                  new Date(Date.UTC(year, month, 0)).getUTCDate(),
-                );
-                return {
-                  period,
-                  name: group.pension!.name,
-                  baseAmount: pensionBaseAmount,
-                  discountAmount: pensionDiscountAmount,
-                  amount: pensionAmount,
-                  dueDate: new Date(
-                    `${period}-${String(day).padStart(2, '0')}T00:00:00.000Z`,
-                  ),
-                };
-              })
-            : (() => {
-                const baseSchedule = preuniversitySchedule(
-                  pensionBaseAmount,
-                  preuniversityInstallments!,
-                  preuniversityDueRule!,
-                  cycle.startDate,
-                );
-                const payableSchedule = preuniversitySchedule(
-                  pensionAmount,
-                  preuniversityInstallments!,
-                  preuniversityDueRule!,
-                  cycle.startDate,
-                );
-                return payableSchedule.map((installment, index) => ({
-                  period: installment.period,
-                  name: `Cuota ${installment.number} de ${preuniversityInstallments}`,
-                  baseAmount: baseSchedule[index].amount,
-                  discountAmount: baseSchedule[index].amount.minus(
-                    installment.amount,
-                  ),
-                  amount: installment.amount,
-                  dueDate: installment.dueDate,
-                }));
-              })();
-        return tx.enrollment.create({
-          data: {
-            studentId,
-            academicCycleId: cycleId,
-            branchId,
-            groupId,
-            feeId: fee?.id ?? null,
-            baseAmount,
-            discountPercent: null,
-            discountAmount: 0,
-            discountReason,
-            finalAmount: baseAmount,
-            enrollmentFeeName: fee?.name ?? null,
-            pensionName: group.pension.name,
-            pensionStartDate: cycle.startDate,
-            pensionEndDate: cycle.endDate,
-            pensionBaseAmount,
-            pensionDiscountPercent: null,
-            pensionDiscountAmount,
-            pensionAmount,
-            pensionDueDay:
-              cycle.category === AcademicCycleCategory.SCHOOL
-                ? group.pension.dueDay
-                : null,
-            pensionObligations: { create: obligations },
-          },
-          include: enrollmentInclude,
-        });
+        preuniversityInstallments = input.preuniversityInstallments;
+        preuniversityDueRule =
+          cycle.pensionDueRule ?? cycle.preuniversityDueRule;
+        if (!preuniversityDueRule)
+          throw new BadRequestException({
+            code: 'ENROLLMENT_DUE_RULE_REQUIRED',
+          });
+      }
+      const obligations =
+        cycle.cycleType === AcademicCycleType.SUMMER
+          ? (() => {
+              const count = preuniversityInstallments!;
+              const baseSchedule = cycleInstallmentSchedule(
+                pensionBaseAmount,
+                count,
+                cycle.startDate,
+                cycle.endDate,
+                preuniversityDueRule!,
+              );
+              const payableSchedule = cycleInstallmentSchedule(
+                pensionAmount,
+                count,
+                cycle.startDate,
+                cycle.endDate,
+                preuniversityDueRule!,
+              );
+              return payableSchedule.map((installment, index) => ({
+                period: installment.period,
+                name: `Cuota ${installment.number} de ${count}`,
+                baseAmount: baseSchedule[index].amount,
+                discountAmount: baseSchedule[index].amount.minus(
+                  installment.amount,
+                ),
+                amount: installment.amount,
+                dueDate: installment.dueDate,
+              }));
+            })()
+          : cyclePeriods(cycle.startDate, cycle.endDate).map((period) => {
+              const [year, month] = period.split('-').map(Number);
+              const day = Math.min(
+                cycle.pensionDueRule === PreuniversityDueRule.LAST_DAY
+                  ? 31
+                  : cycle.pensionDueRule === PreuniversityDueRule.FIFTEENTH
+                    ? 15
+                    : group.pension!.dueDay,
+                new Date(Date.UTC(year, month, 0)).getUTCDate(),
+              );
+              return {
+                period,
+                name: group.pension!.name,
+                baseAmount: pensionBaseAmount,
+                discountAmount: pensionDiscountAmount,
+                amount: pensionAmount,
+                dueDate: new Date(
+                  `${period}-${String(day).padStart(2, '0')}T00:00:00.000Z`,
+                ),
+              };
+            });
+      return tx.enrollment.create({
+        data: {
+          studentId,
+          academicCycleId: cycleId,
+          branchId,
+          groupId,
+          feeId: fee?.id ?? null,
+          baseAmount,
+          discountPercent: null,
+          discountAmount: 0,
+          discountReason,
+          finalAmount: baseAmount,
+          enrollmentFeeName: fee?.name ?? null,
+          pensionName: group.pension.name,
+          pensionStartDate: cycle.startDate,
+          pensionEndDate: cycle.endDate,
+          pensionBaseAmount,
+          pensionDiscountPercent: null,
+          pensionDiscountAmount,
+          pensionAmount,
+          pensionDueDay:
+            cycle.cycleType === AcademicCycleType.ANNUAL
+              ? cycle.pensionDueRule === PreuniversityDueRule.LAST_DAY
+                ? 31
+                : cycle.pensionDueRule === PreuniversityDueRule.FIFTEENTH
+                  ? 15
+                  : group.pension.dueDay
+              : null,
+          pensionObligations: { create: obligations },
+        },
+        include: enrollmentInclude,
+      });
     };
     try {
       return transaction

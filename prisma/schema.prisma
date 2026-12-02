@@ -95,17 +95,17 @@ enum Role {
 }
 
 model User {
-  id           Int      @id @default(autoincrement())
-  username     String   @unique
-  passwordHash String
-  fullName     String
-  role         Role
-  adminLevel   AdminLevel @default(REGULAR)
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  student      Student?
-  collectedPayments Payment[] @relation("PaymentCollector")
+  id                Int        @id @default(autoincrement())
+  username          String     @unique
+  passwordHash      String
+  fullName          String
+  role              Role
+  adminLevel        AdminLevel @default(REGULAR)
+  isActive          Boolean    @default(true)
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  student           Student?
+  collectedPayments Payment[]  @relation("PaymentCollector")
 }
 
 enum AdminLevel {
@@ -114,28 +114,41 @@ enum AdminLevel {
 }
 
 model AcademicCycle {
-  feeId           Int?
-  fee             EnrollmentFee?        @relation(fields: [feeId], references: [id], onDelete: Restrict)
-  id              Int                   @id @default(autoincrement())
-  name            String
-  startDate       DateTime              @db.Date
-  endDate         DateTime              @db.Date
-  createdAt       DateTime              @default(now())
-  updatedAt       DateTime              @updatedAt
-  status          AcademicCycleStatus   @default(UPCOMING)
-  category        AcademicCycleCategory @default(SCHOOL)
-  preuniversityFee Decimal?              @db.Decimal(12, 2)
+  feeId                     Int?
+  fee                       EnrollmentFee?        @relation(fields: [feeId], references: [id], onDelete: Restrict)
+  id                        Int                   @id @default(autoincrement())
+  name                      String
+  startDate                 DateTime              @db.Date
+  endDate                   DateTime              @db.Date
+  createdAt                 DateTime              @default(now())
+  updatedAt                 DateTime              @updatedAt
+  status                    AcademicCycleStatus   @default(UPCOMING)
+  category                  AcademicCycleCategory @default(SCHOOL)
+  cycleType                 AcademicCycleType     @default(ANNUAL)
+  paymentType               CyclePaymentType      @default(MONTHLY)
+  pensionDueRule            PreuniversityDueRule?
+  preuniversityFee          Decimal?              @db.Decimal(12, 2)
   preuniversityInstallments Int?
-  preuniversityDueRule PreuniversityDueRule?
-  groups          CycleGroup[]
-  enrollments     Enrollment[]
-  branches        AcademicCycleBranch[]
-  voucherCounters VoucherCounter[]
+  preuniversityDueRule      PreuniversityDueRule?
+  groups                    CycleGroup[]
+  enrollments               Enrollment[]
+  branches                  AcademicCycleBranch[]
+  voucherCounters           VoucherCounter[]
 }
 
 enum AcademicCycleCategory {
   SCHOOL
   PREUNIVERSITY
+}
+
+enum AcademicCycleType {
+  ANNUAL
+  SUMMER
+}
+
+enum CyclePaymentType {
+  MONTHLY
+  INSTALLMENTS
 }
 
 enum PreuniversityDueRule {
@@ -176,9 +189,9 @@ model AcademicCycleBranch {
 }
 
 model Group {
-  id       Int          @id @default(autoincrement())
-  name     String       @unique
-  cycles   CycleGroup[]
+  id     Int          @id @default(autoincrement())
+  name   String       @unique
+  cycles CycleGroup[]
 
   @@map("ReusableGroup")
 }

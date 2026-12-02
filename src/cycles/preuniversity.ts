@@ -1,4 +1,59 @@
 import { PreuniversityDueRule, Prisma } from '@prisma/client';
+import { cyclePeriods } from '../payments/obligations';
+
+export function cycleInstallmentSchedule(
+  total: Prisma.Decimal,
+  installments: number,
+  startDate: Date,
+  endDate: Date,
+  dueRule: PreuniversityDueRule,
+) {
+  const periods = cyclePeriods(startDate, endDate);
+  if (!Number.isInteger(installments) || installments < 1 || installments > 3)
+    throw new Error('Invalid cycle installment configuration');
+  const totalCents = BigInt(total.mul(100).toFixed(0));
+  if (totalCents <= 0n) throw new Error('Invalid total');
+  const count = BigInt(installments);
+  const quotient = totalCents / count;
+  const remainder = totalCents % count;
+  return Array.from({ length: installments }, (_, index) => {
+    const period =
+      periods.length >= installments
+        ? periods[
+            installments === 1
+              ? 0
+              : Math.round((index * (periods.length - 1)) / (installments - 1))
+          ]
+        : new Date(
+            Date.UTC(
+              startDate.getUTCFullYear(),
+              startDate.getUTCMonth() + index,
+              1,
+            ),
+          )
+            .toISOString()
+            .slice(0, 7);
+    const [periodYear, periodMonth] = period.split('-').map(Number);
+    const dueDay =
+      dueRule === PreuniversityDueRule.FIFTEENTH
+        ? 15
+        : new Date(Date.UTC(periodYear, periodMonth, 0)).getUTCDate();
+    const proposed = new Date(Date.UTC(periodYear, periodMonth - 1, dueDay));
+    const dueDate =
+      proposed < startDate
+        ? startDate
+        : proposed > endDate
+          ? endDate
+          : proposed;
+    const cents = quotient + (BigInt(index) < remainder ? 1n : 0n);
+    return {
+      number: index + 1,
+      period,
+      amount: new Prisma.Decimal(cents.toString()).div(100),
+      dueDate,
+    };
+  });
+}
 
 export function preuniversitySchedule(
   total: Prisma.Decimal,

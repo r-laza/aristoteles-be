@@ -39,20 +39,20 @@ function payerData(input: Record<string, unknown>) {
   const payerName = optionalText(input.payerName, 150);
   const payerDocumentNumber = optionalText(input.payerDocumentNumber, 30);
   if (!payerName || !payerDocumentNumber)
-    throw new BadRequestException('Missing payer information');
+    throw new BadRequestException({ code: 'PAYMENT_PAYER_REQUIRED' });
   if (
     !Object.values(ReceiptDocumentType).includes(
       input.payerDocumentType as ReceiptDocumentType,
     )
   )
-    throw new BadRequestException('Invalid payer document type');
+    throw new BadRequestException({ code: 'PAYMENT_PAYER_DOCUMENT_INVALID' });
   const payerDocumentType = input.payerDocumentType as ReceiptDocumentType;
   const documentValid =
     payerDocumentType === ReceiptDocumentType.DNI
       ? /^\d{8}$/.test(payerDocumentNumber)
       : /^[A-Za-z0-9]{6,12}$/.test(payerDocumentNumber);
   if (!documentValid)
-    throw new BadRequestException('Invalid payer document number');
+    throw new BadRequestException({ code: 'PAYMENT_PAYER_DOCUMENT_INVALID' });
   const relationship =
     input.payerRelationship === undefined || input.payerRelationship === ''
       ? null
@@ -63,7 +63,7 @@ function payerData(input: Record<string, unknown>) {
       relationship as ReceiptRelationship,
     )
   )
-    throw new BadRequestException('Invalid payer relationship');
+    throw new BadRequestException({ code: 'PAYMENT_PAYER_RELATIONSHIP_INVALID' });
   const payerRelationshipOther =
     relationship === ReceiptRelationship.OTHER
       ? optionalText(input.payerRelationshipOther, 100)
@@ -352,11 +352,22 @@ export class PaymentsService {
           include: {
             academicCycle: { select: { name: true } },
             student: { select: { fullName: true, primaryPhone: true } },
+            branch: { select: { name: true } },
             group: {
               select: { reusableGroup: { select: { name: true } } },
             },
             fee: { select: { name: true } },
             pensionObligations: true,
+            payments: {
+              select: {
+                id: true,
+                amount: true,
+                paymentType: true,
+                period: true,
+                receiptNumber: true,
+                receiptGeneratedAt: true,
+              },
+            },
           },
         },
       },
@@ -368,10 +379,76 @@ export class PaymentsService {
           (item) => item.period === payment.period,
         )
       : null;
+    const transactionPayments = payment.receiptGeneratedAt
+      ? payment.enrollment.payments
+          .filter(
+            (item) =>
+              item.receiptGeneratedAt?.getTime() ===
+              payment.receiptGeneratedAt?.getTime(),
+          )
+          .sort((left, right) => left.id - right.id)
+      : [payment];
+    const lastTransactionPaymentId = Math.max(
+      ...transactionPayments.map((item) => item.id),
+    );
+    const receiptObligation = (item: (typeof transactionPayments)[number]) => {
+      const itemPension = item.paymentType === 'PENSION';
+      const definition = itemPension
+        ? payment.enrollment.pensionObligations.find(
+            (obligation) => obligation.period === item.period,
+          )
+        : null;
+      const originalAmount = itemPension
+        ? (definition?.baseAmount ?? payment.enrollment.pensionBaseAmount ?? 0)
+        : payment.enrollment.baseAmount;
+      const discountAmount = itemPension
+        ? (definition?.discountAmount ??
+          payment.enrollment.pensionDiscountAmount ??
+          0)
+        : payment.enrollment.discountAmount;
+      const finalAmount = itemPension
+        ? (definition?.amount ?? payment.enrollment.pensionAmount ?? 0)
+        : payment.enrollment.finalAmount;
+      const paidThroughTransaction = payment.enrollment.payments
+        .filter(
+          (candidate) =>
+            candidate.id <= lastTransactionPaymentId &&
+            candidate.paymentType === item.paymentType &&
+            candidate.period === item.period,
+        )
+        .reduce(
+          (sum, candidate) => sum.plus(candidate.amount),
+          new Prisma.Decimal(0),
+        );
+      return {
+        paymentType: item.paymentType,
+        period: item.period,
+        name: itemPension
+          ? (definition?.name ?? payment.enrollment.pensionName)
+          : (payment.enrollment.enrollmentFeeName ??
+            payment.enrollment.fee?.name),
+        originalAmount,
+        discountAmount,
+        finalAmount,
+        paidAmount: item.amount,
+        remainingBalance: Prisma.Decimal.max(
+          new Prisma.Decimal(0),
+          new Prisma.Decimal(finalAmount).minus(paidThroughTransaction),
+        ),
+      };
+    };
+    const transactionObligations = transactionPayments.map(receiptObligation);
+    const transactionTotal = transactionPayments.reduce(
+      (sum, item) => sum.plus(item.amount),
+      new Prisma.Decimal(0),
+    );
     return {
       paymentId: payment.id,
       receiptNumber: payment.receiptNumber,
+      transactionReceiptNumber:
+        transactionPayments[0]?.receiptNumber ?? payment.receiptNumber,
       generatedAt: payment.receiptGeneratedAt,
+      academyRuc: process.env.ACADEMY_RUC?.trim() || null,
       payer: {
         name: payment.payerName,
         documentType: payment.payerDocumentType,
@@ -383,7 +460,7 @@ export class PaymentsService {
       student: {
         name: payment.enrollment.student.fullName,
         group: payment.groupName ?? payment.enrollment.group.reusableGroup.name,
-        branch: payment.branchName,
+        branch: payment.branchName ?? payment.enrollment.branch.name,
         cycle: payment.enrollment.academicCycle.name,
       },
       payment: {
@@ -391,6 +468,7 @@ export class PaymentsService {
         method: payment.paymentMethod,
         reference: payment.reference,
         amount: payment.amount,
+        transactionTotal,
       },
       obligation: {
         paymentType: payment.paymentType,
@@ -410,6 +488,7 @@ export class PaymentsService {
           : payment.enrollment.discountAmount,
         paidAmount: payment.amount,
       },
+      obligations: transactionObligations,
     };
   }
   async createReceipt(paymentId: number, body: unknown) {
@@ -463,23 +542,23 @@ export class PaymentsService {
       (typeof input.amount !== 'string' && typeof input.amount !== 'number') ||
       !/^\d{1,10}(\.\d{1,2})?$/.test(String(input.amount))
     )
-      throw new BadRequestException('Invalid amount');
+      throw new BadRequestException({ code: 'PAYMENT_AMOUNT_INVALID' });
     const amount = new Prisma.Decimal(input.amount);
     if (!amount.greaterThan(0))
-      throw new BadRequestException('Payment must be positive');
+      throw new BadRequestException({ code: 'PAYMENT_AMOUNT_INVALID' });
     if (
       typeof input.paymentDate !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}$/.test(input.paymentDate)
     )
-      throw new BadRequestException('Invalid date');
+      throw new BadRequestException({ code: 'PAYMENT_DATE_INVALID' });
     const paymentDate = new Date(`${input.paymentDate}T00:00:00.000Z`);
     if (
       !Number.isFinite(paymentDate.getTime()) ||
       paymentDate.toISOString().slice(0, 10) !== input.paymentDate
     )
-      throw new BadRequestException('Invalid date');
+      throw new BadRequestException({ code: 'PAYMENT_DATE_INVALID' });
     if (!NEW_PAYMENT_METHODS.includes(input.paymentMethod as PaymentMethod))
-      throw new BadRequestException('Invalid method');
+      throw new BadRequestException({ code: 'PAYMENT_METHOD_INVALID' });
     const paymentType = input.paymentType ?? 'ENROLLMENT';
     const periodPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
     const period = input.period ?? null;
@@ -494,10 +573,10 @@ export class PaymentsService {
         input.obligations.length > 25 ||
         input.periods !== undefined
       )
-        throw new BadRequestException('Invalid payment obligations');
+        throw new BadRequestException({ code: 'PAYMENT_OBLIGATIONS_INVALID' });
       requested = input.obligations.map((value) => {
         if (!value || typeof value !== 'object' || Array.isArray(value))
-          throw new BadRequestException('Invalid payment obligations');
+          throw new BadRequestException({ code: 'PAYMENT_OBLIGATIONS_INVALID' });
         const obligation = value as Record<string, unknown>;
         const type = obligation.paymentType;
         const obligationPeriod = obligation.period ?? null;
@@ -508,7 +587,7 @@ export class PaymentsService {
             (typeof obligationPeriod !== 'string' ||
               !periodPattern.test(obligationPeriod)))
         )
-          throw new BadRequestException('Invalid payment obligations');
+          throw new BadRequestException({ code: 'PAYMENT_OBLIGATIONS_INVALID' });
         return {
           paymentType: type,
           period: obligationPeriod as string | null,
@@ -519,10 +598,10 @@ export class PaymentsService {
           requested.map((item) => `${item.paymentType}:${item.period ?? ''}`),
         ).size !== requested.length
       )
-        throw new BadRequestException('Invalid payment obligations');
+        throw new BadRequestException({ code: 'PAYMENT_OBLIGATIONS_INVALID' });
     } else if (input.periods !== undefined) {
       if (paymentType !== 'ENROLLMENT' && paymentType !== 'PENSION')
-        throw new BadRequestException('Invalid payment type');
+        throw new BadRequestException({ code: 'PAYMENT_OBLIGATIONS_INVALID' });
       if (
         paymentType !== 'PENSION' ||
         period !== null ||
@@ -534,20 +613,20 @@ export class PaymentsService {
         ) ||
         new Set(input.periods).size !== input.periods.length
       )
-        throw new BadRequestException('Invalid payment periods');
+        throw new BadRequestException({ code: 'PAYMENT_OBLIGATIONS_INVALID' });
       requested = (input.periods as string[]).map((value) => ({
         paymentType: 'PENSION',
         period: value,
       }));
     } else {
       if (paymentType !== 'ENROLLMENT' && paymentType !== 'PENSION')
-        throw new BadRequestException('Invalid payment type');
+        throw new BadRequestException({ code: 'PAYMENT_OBLIGATIONS_INVALID' });
       if (
         (paymentType === 'ENROLLMENT' && period !== null) ||
         (paymentType === 'PENSION' &&
           (typeof period !== 'string' || !periodPattern.test(period)))
       )
-        throw new BadRequestException('Invalid payment period');
+        throw new BadRequestException({ code: 'PAYMENT_OBLIGATIONS_INVALID' });
       requested = [
         {
           paymentType: paymentType,
@@ -559,81 +638,123 @@ export class PaymentsService {
       notes = optionalText(input.notes, 1000);
     const payer = payerData(input);
     const operation = async (tx: Prisma.TransactionClient) => {
-        // Serialize payments for this enrollment so concurrent requests cannot overpay.
-        const locked = await tx.$queryRaw<
-          { id: number }[]
-        >`SELECT "id" FROM "AcademicEnrollment" WHERE "id" = ${enrollmentId} FOR UPDATE`;
-        if (!locked.length) throw new NotFoundException();
-        const enrollment = await tx.enrollment.findUniqueOrThrow({
-          where: { id: enrollmentId },
-          include: {
-            academicCycle: true,
-            payments: true,
-            pensionObligations: { orderBy: { period: 'asc' } },
-            branch: true,
-            group: { include: { reusableGroup: true } },
-          },
+      // Serialize payments for this enrollment so concurrent requests cannot overpay.
+      const locked = await tx.$queryRaw<
+        { id: number }[]
+      >`SELECT "id" FROM "AcademicEnrollment" WHERE "id" = ${enrollmentId} FOR UPDATE`;
+      if (!locked.length) throw new NotFoundException();
+      const enrollment = await tx.enrollment.findUniqueOrThrow({
+        where: { id: enrollmentId },
+        include: {
+          academicCycle: true,
+          payments: true,
+          pensionObligations: { orderBy: { period: 'asc' } },
+          branch: true,
+          group: { include: { reusableGroup: true } },
+        },
+      });
+      if (enrollment.academicCycle.status !== AcademicCycleStatus.ACTIVE)
+        throw new ConflictException({ code: 'CYCLE_NOT_ACTIVE' });
+      const availableCharges = obligations(enrollment);
+      const charges = availableCharges.filter((charge) =>
+        requested.some(
+          (item) =>
+            item.paymentType === charge.paymentType &&
+            item.period === charge.period,
+        ),
+      );
+      if (charges.length !== requested.length)
+        throw new BadRequestException({ code: 'PAYMENT_OBLIGATION_UNAVAILABLE' });
+      const moduleCharge = availableCharges.find(
+        (charge) => charge.paymentType === 'ENROLLMENT',
+      );
+      if (
+        requested.some((item) => item.paymentType === 'PENSION') &&
+        moduleCharge?.balance.greaterThan(0) &&
+        !requested.some((item) => item.paymentType === 'ENROLLMENT')
+      )
+        throw new BadRequestException({ code: 'PAYMENT_MODULE_REQUIRED' });
+      if (charges.some((charge) => !charge.balance.greaterThan(0)))
+        throw new ConflictException({ code: 'PAYMENT_OBLIGATION_CHANGED' });
+      const balance = charges.reduce(
+        (sum, charge) => sum.plus(charge.balance),
+        new Prisma.Decimal(0),
+      );
+      if (amount.greaterThan(balance))
+        throw new ConflictException({ code: 'PAYMENT_EXCEEDS_BALANCE' });
+      const lastCharge = charges[charges.length - 1];
+      const lastMinimum = Prisma.Decimal.min(
+        lastCharge.balance,
+        new Prisma.Decimal(10),
+      );
+      const minimum =
+        charges.length === 1
+          ? lastCharge.paymentType === 'ENROLLMENT'
+            ? lastCharge.balance
+            : lastMinimum
+          : charges
+              .slice(0, -1)
+              .reduce(
+                (sum, charge) => sum.plus(charge.balance),
+                new Prisma.Decimal(0),
+              )
+              .plus(lastMinimum);
+      if (amount.lessThan(minimum))
+        throw new BadRequestException({
+          code: 'PAYMENT_BELOW_SEQUENTIAL_MINIMUM',
         });
-        if (enrollment.academicCycle.status !== AcademicCycleStatus.ACTIVE)
-          throw new ConflictException('Academic cycle is not active');
-        const charges = obligations(enrollment).filter((charge) =>
-          requested.some(
-            (item) =>
-              item.paymentType === charge.paymentType &&
-              item.period === charge.period,
-          ),
+      let remaining = amount;
+      const allocations = charges
+        .map((charge) => {
+          if (!remaining.greaterThan(0)) return null;
+          const allocated = remaining.lessThan(charge.balance)
+            ? remaining
+            : charge.balance;
+          remaining = remaining.minus(allocated);
+          return { charge, amount: allocated };
+        })
+        .filter(
+          (allocation): allocation is NonNullable<typeof allocation> =>
+            allocation !== null,
         );
-        if (charges.length !== requested.length)
-          throw new BadRequestException('Payment obligation unavailable');
-        if (charges.some((charge) => !charge.balance.greaterThan(0)))
-          throw new ConflictException('Payment obligation unavailable');
-        const balance = charges.reduce(
-          (sum, charge) => sum.plus(charge.balance),
-          new Prisma.Decimal(0),
+      const year = new Date().getUTCFullYear();
+      const counter = await tx.receiptCounter.upsert({
+        where: { year },
+        create: { year, lastValue: allocations.length },
+        update: { lastValue: { increment: allocations.length } },
+      });
+      const firstReceiptValue = counter.lastValue - allocations.length + 1;
+      const generatedAt = new Date();
+      const payments = [];
+      for (const [index, allocation] of allocations.entries()) {
+        const { charge } = allocation;
+        payments.push(
+          await tx.payment.create({
+            data: {
+              enrollmentId,
+              collectorId,
+              registeredBranchId: enrollment.branchId,
+              paymentType: charge.paymentType,
+              period: charge.period,
+              amount: allocation.amount,
+              paymentDate,
+              paymentMethod: input.paymentMethod as PaymentMethod,
+              reference,
+              notes,
+              ...payer,
+              receiptNumber: `REC-${year}-${String(firstReceiptValue + index).padStart(6, '0')}`,
+              receiptGeneratedAt: generatedAt,
+              branchName: enrollment.branch.name,
+              groupName: enrollment.group.reusableGroup.name,
+            },
+          }),
         );
-        if (amount.greaterThan(balance))
-          throw new ConflictException('Payment exceeds remaining balance');
-        if (requested.length > 1 && !amount.equals(balance))
-          throw new BadRequestException(
-            'Multiple installments require full payment',
-          );
-        const year = new Date().getUTCFullYear();
-        const counter = await tx.receiptCounter.upsert({
-          where: { year },
-          create: { year, lastValue: charges.length },
-          update: { lastValue: { increment: charges.length } },
-        });
-        const firstReceiptValue = counter.lastValue - charges.length + 1;
-        const generatedAt = new Date();
-        const payments = [];
-        for (const [index, charge] of charges.entries()) {
-          payments.push(
-            await tx.payment.create({
-              data: {
-                enrollmentId,
-                collectorId,
-                registeredBranchId: enrollment.branchId,
-                paymentType: charge.paymentType,
-                period: charge.period,
-                amount: requested.length > 1 ? charge.balance : amount,
-                paymentDate,
-                paymentMethod: input.paymentMethod as PaymentMethod,
-                reference,
-                notes,
-                ...payer,
-                receiptNumber: `REC-${year}-${String(firstReceiptValue + index).padStart(6, '0')}`,
-                receiptGeneratedAt: generatedAt,
-                branchName: enrollment.branch.name,
-                groupName: enrollment.group.reusableGroup.name,
-              },
-            }),
-          );
-        }
-        return {
-          payments,
-          totalAmount: amount,
-          obligationCount: payments.length,
-        };
+      }
+      return {
+        payments,
+        totalAmount: amount,
+        obligationCount: payments.length,
+      };
     };
     return transaction
       ? operation(transaction)

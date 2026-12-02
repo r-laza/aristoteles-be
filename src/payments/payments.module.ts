@@ -12,6 +12,7 @@ import {
   Res,
   UploadedFile,
   UseInterceptors,
+  UseFilters,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
@@ -26,9 +27,11 @@ import {
 import { RevenueController } from './revenue.controller';
 import { RevenueService } from './revenue.service';
 import { CyclesModule } from '../cycles/cycles.module';
+import { PaymentExceptionFilter } from './payment-exception.filter';
 
 @Controller('admin/payments')
 @Roles('ADMIN')
+@UseFilters(PaymentExceptionFilter)
 export class PaymentsController {
   constructor(private readonly payments: PaymentsService) {}
   @Get('cycles/:id') balances(@Param('id', ParseIntPipe) id: number) {
@@ -106,6 +109,6 @@ export class PaymentsController {
 @Module({
   imports: [StorageModule, CyclesModule],
   controllers: [PaymentsController, RevenueController],
-  providers: [PaymentsService, RevenueService],
+  providers: [PaymentsService, RevenueService, PaymentExceptionFilter],
 })
 export class PaymentsModule {}

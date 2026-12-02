@@ -186,7 +186,7 @@ export class AdminPeopleService {
       throw new BadRequestException(
         'Administrator level requires administrator role',
       );
-    if (role === 'STUDENT') return this.createStudent(input);
+    if (role === 'STUDENT') return this.createStudent(input, actor);
     if (role !== 'TEACHER' && role !== 'ADMIN')
       throw new BadRequestException('Invalid role');
     if (input.isActive !== undefined && typeof input.isActive !== 'boolean')
@@ -323,7 +323,12 @@ export class AdminPeopleService {
     });
   }
 
-  async manageStudentAccess(studentId: number, body: unknown) {
+  async manageStudentAccess(
+    studentId: number,
+    body: unknown,
+    actor: PublicUser,
+  ) {
+    assertCanManageAdministrators(actor);
     const input = object(body);
     const student = await this.prisma.student.findUnique({
       where: { id: studentId },
@@ -376,10 +381,14 @@ export class AdminPeopleService {
     });
   }
 
-  private async createStudent(input: Record<string, unknown>) {
+  private async createStudent(
+    input: Record<string, unknown>,
+    actor: PublicUser,
+  ) {
     const data = this.studentData(input);
     const { firstName, lastName } = data;
     const createAccess = input.createAccess === true;
+    if (createAccess) assertCanManageAdministrators(actor);
     let username: string | undefined, password: string | undefined;
     if (createAccess) {
       const credentials = validateCredentials(
@@ -533,8 +542,12 @@ export class AdminPeopleController {
     return this.people.updateStudent(this.id(id), body);
   }
   @Post('students/:id/access')
-  manageStudentAccess(@Param('id') id: string, @Body() body: unknown) {
-    return this.people.manageStudentAccess(this.id(id), body);
+  manageStudentAccess(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() request: AuthRequest,
+  ) {
+    return this.people.manageStudentAccess(this.id(id), body, request.user);
   }
   @Post('users/:id')
   updateUser(
