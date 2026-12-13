@@ -14,7 +14,7 @@ model Student {
   dni                          String               @unique
   firstName                    String
   lastName                     String
-  birthDate                    DateTime             @db.Date
+  birthDate                    DateTime?            @db.Date
   gender                       Gender
   representativeName           String
   representativeDocumentType   ReceiptDocumentType?

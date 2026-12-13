@@ -665,15 +665,20 @@ export class PaymentsService {
       );
       if (charges.length !== requested.length)
         throw new BadRequestException({ code: 'PAYMENT_OBLIGATION_UNAVAILABLE' });
-      const moduleCharge = availableCharges.find(
-        (charge) => charge.paymentType === 'ENROLLMENT',
+      const firstOutstanding = availableCharges.find((charge) =>
+        charge.balance.greaterThan(0),
       );
       if (
-        requested.some((item) => item.paymentType === 'PENSION') &&
-        moduleCharge?.balance.greaterThan(0) &&
-        !requested.some((item) => item.paymentType === 'ENROLLMENT')
+        firstOutstanding &&
+        !requested.some(
+          (item) =>
+            item.paymentType === firstOutstanding.paymentType &&
+            item.period === firstOutstanding.period,
+        )
       )
-        throw new BadRequestException({ code: 'PAYMENT_MODULE_REQUIRED' });
+        throw new BadRequestException({
+          code: 'PAYMENT_FIRST_OBLIGATION_REQUIRED',
+        });
       if (charges.some((charge) => !charge.balance.greaterThan(0)))
         throw new ConflictException({ code: 'PAYMENT_OBLIGATION_CHANGED' });
       const balance = charges.reduce(
@@ -685,13 +690,11 @@ export class PaymentsService {
       const lastCharge = charges[charges.length - 1];
       const lastMinimum = Prisma.Decimal.min(
         lastCharge.balance,
-        new Prisma.Decimal(10),
+        new Prisma.Decimal(30),
       );
       const minimum =
         charges.length === 1
-          ? lastCharge.paymentType === 'ENROLLMENT'
-            ? lastCharge.balance
-            : lastMinimum
+          ? lastMinimum
           : charges
               .slice(0, -1)
               .reduce(

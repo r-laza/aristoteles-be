@@ -155,6 +155,12 @@ function dateOnly(value: unknown, field: string): Date {
   return date;
 }
 
+function optionalDateOnly(value: unknown, field: string): Date | null {
+  return value === null || value === undefined || value === ''
+    ? null
+    : dateOnly(value, field);
+}
+
 @Injectable()
 export class AdminPeopleService {
   constructor(private readonly prisma: PrismaService) {}
@@ -323,6 +329,58 @@ export class AdminPeopleService {
     });
   }
 
+  async deleteStudent(studentId: number, actor: PublicUser) {
+    assertCanManageAdministrators(actor);
+    await this.prisma.$transaction(async (tx) => {
+      const student = await tx.student.findUnique({
+        where: { id: studentId },
+        select: {
+          userId: true,
+          _count: {
+            select: {
+              enrollments: true,
+              academicEnrollments: true,
+              activities: true,
+              notificationLogs: true,
+              voucherCounters: true,
+            },
+          },
+          user: { select: { _count: { select: { collectedPayments: true } } } },
+        },
+      });
+      if (!student) throw new NotFoundException();
+      const hasHistory =
+        Object.values(student._count).some((count) => count > 0) ||
+        Boolean(student.user?._count.collectedPayments);
+      if (hasHistory)
+        throw new ConflictException({ code: 'PERSON_HAS_HISTORICAL_RECORDS' });
+      await tx.student.delete({ where: { id: studentId } });
+      if (student.userId)
+        await tx.user.delete({ where: { id: student.userId } });
+    });
+    return { id: studentId };
+  }
+
+  async deleteUser(userId: number, actor: PublicUser) {
+    assertCanManageAdministrators(actor);
+    if (userId === actor.id)
+      throw new ConflictException({ code: 'CANNOT_DELETE_OWN_ACCOUNT' });
+    await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: {
+          role: true,
+          _count: { select: { collectedPayments: true } },
+        },
+      });
+      if (!user || user.role === 'STUDENT') throw new NotFoundException();
+      if (user._count.collectedPayments)
+        throw new ConflictException({ code: 'PERSON_HAS_HISTORICAL_RECORDS' });
+      await tx.user.delete({ where: { id: userId } });
+    });
+    return { id: userId };
+  }
+
   async manageStudentAccess(
     studentId: number,
     body: unknown,
@@ -460,7 +518,7 @@ export class AdminPeopleService {
       lastName,
       fullName: `${firstName} ${lastName}`,
       initials: `${firstName[0]}${lastName[0]}`.toUpperCase(),
-      birthDate: dateOnly(input.birthDate, 'birthDate'),
+      birthDate: optionalDateOnly(input.birthDate, 'birthDate'),
       gender: input.gender as Gender,
       representativeName: text(input, 'representativeName'),
       representativeDocumentType,
@@ -549,6 +607,13 @@ export class AdminPeopleController {
   ) {
     return this.people.manageStudentAccess(this.id(id), body, request.user);
   }
+  @Post('students/:id/delete')
+  deleteStudent(
+    @Param('id') id: string,
+    @Req() request: AuthRequest,
+  ) {
+    return this.people.deleteStudent(this.id(id), request.user);
+  }
   @Post('users/:id')
   updateUser(
     @Param('id') id: string,
@@ -556,6 +621,10 @@ export class AdminPeopleController {
     @Req() request: AuthRequest,
   ) {
     return this.people.updateUser(this.id(id), body, request.user);
+  }
+  @Post('users/:id/delete')
+  deleteUser(@Param('id') id: string, @Req() request: AuthRequest) {
+    return this.people.deleteUser(this.id(id), request.user);
   }
   private id(value: string) {
     const id = Number(value);
