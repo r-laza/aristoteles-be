@@ -2,13 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { AdminLevel, PaymentMethod, Prisma } from '@prisma/client';
 import type { PublicUser } from '../auth/auth.types';
 import { PrismaService } from '../database/prisma.service';
-
-const METHODS = [
-  PaymentMethod.CASH,
-  PaymentMethod.TRANSFER,
-  PaymentMethod.YAPE,
-  PaymentMethod.PLIN,
-] as const;
+import { REPORTABLE_PAYMENT_METHODS } from './payment-methods';
 
 function positiveInt(value: unknown, fallback?: number) {
   if (value === undefined || value === '') return fallback;
@@ -45,7 +39,7 @@ export class RevenueService {
     if (
       method !== undefined &&
       method !== '' &&
-      !METHODS.includes(method as (typeof METHODS)[number])
+      !REPORTABLE_PAYMENT_METHODS.includes(method as PaymentMethod)
     )
       throw new BadRequestException('Invalid payment method');
     const search =
@@ -86,6 +80,7 @@ export class RevenueService {
             paymentDate: true,
             paymentMethod: true,
             amount: true,
+            notes: true,
             branchName: true,
             collector: { select: { id: true, fullName: true } },
             enrollment: {
@@ -128,6 +123,7 @@ export class RevenueService {
         },
         paymentMethod: payment.paymentMethod,
         amount: payment.amount,
+        notes: payment.notes,
       })),
       totals: { amount: aggregate._sum.amount ?? new Prisma.Decimal(0), count },
       pagination: {

@@ -64,9 +64,8 @@ export function aggregateAdminDashboard(
   >();
   const methods = new Map<PaymentMethod, Prisma.Decimal>([
     [PaymentMethod.CASH, zero()],
-    [PaymentMethod.TRANSFER, zero()],
     [PaymentMethod.YAPE, zero()],
-    [PaymentMethod.PLIN, zero()],
+    [PaymentMethod.QR, zero()],
   ]);
   let unrepresentedCollected = zero();
   const monthly = new Map<

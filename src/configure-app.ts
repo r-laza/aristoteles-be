@@ -13,7 +13,9 @@ export function configureApp(app: INestApplication) {
       (request.get('X-Requested-With') !== 'Aristoteles' ||
         (!request.is('application/json') && !request.is('multipart/form-data')))
     ) {
-      response.status(403).json({ message: 'Forbidden' });
+      response
+        .status(403)
+        .json({ code: 'WRITE_REQUEST_INVALID', message: 'Forbidden' });
       return;
     }
     next();

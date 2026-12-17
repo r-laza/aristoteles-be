@@ -53,7 +53,7 @@ El JWT dura ocho horas y se guarda en una cookie HTTP-only, SameSite=Strict, con
 
 La respuesta incluye `summary`, `enrollmentDistribution` (`school` y `preuniversity`), `monthlyCollected`, `paymentMethods` y `unrepresentedCollected` dentro de `dashboard`. Las inscripciones se cuentan por estudiante y los pagos por registro, usando importes Decimal. La categoría Escolar/Preuniversitario pertenece al ciclo: la categoría no seleccionada devuelve una distribución vacía. Los saldos pendientes y vencidos usan las obligaciones y reglas de pago existentes.
 
-`paymentMethods` contiene únicamente `CASH`, `TRANSFER`, `YAPE` y `PLIN`. Los pagos históricos con otros métodos siguen incluidos en la recaudación total y en `unrepresentedCollected`; no se reasignan a métodos actuales. Las rutas de estudiantes morosos, pendientes, al día, detalle y exportación no cambian. Esta ampliación no requiere migraciones.
+`paymentMethods` contiene únicamente `CASH`, `YAPE` y `QR`. Los pagos históricos con otros métodos siguen incluidos en la recaudación total y en `unrepresentedCollected`; no se reasignan a métodos actuales. Las rutas de estudiantes morosos, pendientes, al día, detalle y exportación no cambian.
 
 ## Verificación
 
@@ -101,7 +101,7 @@ Los pagos pertenecen a `Enrollment`, no a `User`. Aplica las migraciones y regen
 Rutas protegidas para `ADMIN`:
 
 - `GET /api/admin/payments/cycles/:id`: inscripciones del ciclo con importes y totales agregados.
-- `POST /api/admin/payments/enrollments/:id`: registra un pago. JSON: `amount`, `paymentDate` (`YYYY-MM-DD`), `paymentMethod` (`CASH`, `TRANSFER`, `CARD`, `OTHER`), `reference` y `notes` opcionales.
+- `POST /api/admin/payments/enrollments/:id`: registra un pago. JSON: `amount`, `paymentDate` (`YYYY-MM-DD`), `paymentMethod` (`CASH`, `YAPE`, `QR`), `reference` y `notes` opcionales.
 - `GET /api/admin/payments/enrollments/:id`: historial ordenado por fecha de pago descendente.
 
 El total exigible es `Enrollment.finalAmount`; el saldo resta la suma de pagos registrados. Los estados `PENDING`, `PARTIAL` y `PAID` se calculan al consultar. Importes con Decimal y hasta dos decimales, estrictamente positivos. Un bloqueo de fila dentro de la transacción serializa pagos simultáneos de la misma inscripción e impide exceder el saldo. Los pagos no modifican la matrícula base ni los descuentos.

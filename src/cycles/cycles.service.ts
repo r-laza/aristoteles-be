@@ -181,10 +181,27 @@ export class CyclesService {
           SELECT "id" FROM "AcademicCycle" WHERE "id" = ${cycleId} FOR UPDATE
         `;
         if (!rows.length) throw new NotFoundException();
-        // Payments belong to enrollments; preserving every enrollment also
-        // protects all payments and historical amounts for this cycle.
-        if (await tx.enrollment.count({ where: { academicCycleId: cycleId } }))
-          throw new ConflictException('Cycle has enrolled students');
+        const enrollments = await tx.enrollment.findMany({
+          where: { academicCycleId: cycleId },
+          select: { id: true },
+        });
+        const enrollmentIds = enrollments.map(({ id }) => id);
+        if (enrollmentIds.length) {
+          await tx.notificationLog.deleteMany({
+            where: { obligation: { enrollmentId: { in: enrollmentIds } } },
+          });
+          await tx.payment.deleteMany({
+            where: { enrollmentId: { in: enrollmentIds } },
+          });
+          await tx.pensionObligation.deleteMany({
+            where: { enrollmentId: { in: enrollmentIds } },
+          });
+          await tx.enrollmentTransfer.deleteMany({
+            where: { enrollmentId: { in: enrollmentIds } },
+          });
+          await tx.enrollment.deleteMany({ where: { id: { in: enrollmentIds } } });
+        }
+        await tx.voucherCounter.deleteMany({ where: { academicCycleId: cycleId } });
         await tx.cycleGroup.deleteMany({ where: { academicCycleId: cycleId } });
         await tx.academicCycle.delete({ where: { id: cycleId } });
         return { id: cycleId };
@@ -789,6 +806,33 @@ export class CyclesService {
             },
           });
           return { branchId };
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+    } catch (error) {
+      this.rethrowConflict(error);
+    }
+  }
+  async deleteBranch(branchId: number) {
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          const rows = await tx.$queryRaw<{ id: number }[]>`
+            SELECT "id" FROM "Branch" WHERE "id" = ${branchId} FOR UPDATE
+          `;
+          if (!rows.length) throw new NotFoundException();
+          const [enrollments, transfers] = await Promise.all([
+            tx.enrollment.count({ where: { branchId } }),
+            tx.enrollmentTransfer.count({
+              where: { OR: [{ previousBranchId: branchId }, { newBranchId: branchId }] },
+            }),
+          ]);
+          if (enrollments || transfers)
+            throw new ConflictException({ code: 'BRANCH_HAS_HISTORICAL_RECORDS' });
+          await tx.cycleGroup.deleteMany({ where: { branchId } });
+          await tx.academicCycleBranch.deleteMany({ where: { branchId } });
+          await tx.branch.delete({ where: { id: branchId } });
+          return { id: branchId };
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
       );

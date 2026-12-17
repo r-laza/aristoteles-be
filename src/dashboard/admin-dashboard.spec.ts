@@ -237,9 +237,8 @@ describe('Admin dashboard aggregation', () => {
     });
     expect(result.paymentMethods).toEqual([
       { method: 'CASH', amount: '100.00' },
-      { method: 'TRANSFER', amount: '0.00' },
       { method: 'YAPE', amount: '50.00' },
-      { method: 'PLIN', amount: '0.00' },
+      { method: 'QR', amount: '0.00' },
     ]);
   });
 
@@ -296,10 +295,10 @@ describe('Admin dashboard aggregation', () => {
     });
     expect(result.paymentMethods).toEqual([
       { method: 'CASH', amount: '0.00' },
-      { method: 'TRANSFER', amount: '30.25' },
       { method: 'YAPE', amount: '0.00' },
-      { method: 'PLIN', amount: '19.75' },
+      { method: 'QR', amount: '0.00' },
     ]);
+    expect(result.unrepresentedCollected).toBe('50.00');
     expect(
       result.monthlyCollected
         .reduce((sum, month) => sum.plus(month.total), decimal(0))
@@ -342,7 +341,6 @@ describe('Admin dashboard aggregation', () => {
     expect(result.summary.totalCollected).toBe('20.00');
     expect(result.unrepresentedCollected).toBe('20.00');
     expect(result.paymentMethods.map((method) => method.amount)).toEqual([
-      '0.00',
       '0.00',
       '0.00',
       '0.00',

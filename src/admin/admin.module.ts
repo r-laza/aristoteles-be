@@ -3,9 +3,13 @@ import {
   Body,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  InternalServerErrorException,
   Controller,
+  Delete,
   Get,
   Injectable,
+  Logger,
   Module,
   NotFoundException,
   Param,
@@ -163,6 +167,8 @@ function optionalDateOnly(value: unknown, field: string): Date | null {
 
 @Injectable()
 export class AdminPeopleService {
+  private readonly logger = new Logger(AdminPeopleService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async list(actor: PublicUser) {
@@ -331,34 +337,67 @@ export class AdminPeopleService {
 
   async deleteStudent(studentId: number, actor: PublicUser) {
     assertCanManageAdministrators(actor);
-    await this.prisma.$transaction(async (tx) => {
-      const student = await tx.student.findUnique({
-        where: { id: studentId },
-        select: {
-          userId: true,
-          _count: {
-            select: {
-              enrollments: true,
-              academicEnrollments: true,
-              activities: true,
-              notificationLogs: true,
-              voucherCounters: true,
-            },
-          },
-          user: { select: { _count: { select: { collectedPayments: true } } } },
+    try {
+      await this.prisma.$transaction(
+        async (tx) => {
+          const locked = await tx.$queryRaw<{ id: number; userId: number | null }[]>`
+            SELECT "id", "userId" FROM "Student"
+            WHERE "id" = ${studentId} FOR UPDATE
+          `;
+          const student = locked[0];
+          if (!student) throw new NotFoundException();
+          const enrollments = await tx.enrollment.findMany({
+            where: { studentId },
+            select: { id: true },
+          });
+          const enrollmentIds = enrollments.map(({ id }) => id);
+
+          // NotificationLog restricts both Student and PensionObligation, so it
+          // must be removed before obligations and the student itself.
+          await tx.notificationLog.deleteMany({ where: { studentId } });
+          if (enrollmentIds.length) {
+            // Receipts and payer details are stored on Payment, so deleting the
+            // payment rows removes those exclusive records as well.
+            await tx.payment.deleteMany({
+              where: { enrollmentId: { in: enrollmentIds } },
+            });
+            await tx.pensionObligation.deleteMany({
+              where: { enrollmentId: { in: enrollmentIds } },
+            });
+            await tx.enrollmentTransfer.deleteMany({
+              where: { enrollmentId: { in: enrollmentIds } },
+            });
+            await tx.enrollment.deleteMany({
+              where: { id: { in: enrollmentIds } },
+            });
+          }
+          await tx.courseEnrollment.deleteMany({ where: { studentId } });
+          await tx.activity.deleteMany({ where: { studentId } });
+          await tx.voucherCounter.deleteMany({ where: { studentId } });
+          await tx.student.delete({ where: { id: studentId } });
+          if (student.userId)
+            await tx.user.delete({ where: { id: student.userId } });
         },
-      });
-      if (!student) throw new NotFoundException();
-      const hasHistory =
-        Object.values(student._count).some((count) => count > 0) ||
-        Boolean(student.user?._count.collectedPayments);
-      if (hasHistory)
-        throw new ConflictException({ code: 'PERSON_HAS_HISTORICAL_RECORDS' });
-      await tx.student.delete({ where: { id: studentId } });
-      if (student.userId)
-        await tx.user.delete({ where: { id: student.userId } });
-    });
-    return { id: studentId };
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+      return { id: studentId };
+    } catch (error) {
+      const prismaCode =
+        error instanceof Prisma.PrismaClientKnownRequestError
+          ? error.code
+          : 'UNEXPECTED';
+      this.logger.error(
+        `Student deletion failed studentId=${studentId} code=${prismaCode}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      if (error instanceof HttpException) throw error;
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2003'
+      )
+        throw new ConflictException({ code: 'STUDENT_DELETE_DEPENDENCY' });
+      throw new InternalServerErrorException({ code: 'STUDENT_DELETE_FAILED' });
+    }
   }
 
   async deleteUser(userId: number, actor: PublicUser) {
@@ -368,15 +407,11 @@ export class AdminPeopleService {
     await this.prisma.$transaction(async (tx) => {
       const user = await tx.user.findUnique({
         where: { id: userId },
-        select: {
-          role: true,
-          _count: { select: { collectedPayments: true } },
-        },
+        select: { role: true },
       });
       if (!user || user.role === 'STUDENT') throw new NotFoundException();
-      if (user._count.collectedPayments)
-        throw new ConflictException({ code: 'PERSON_HAS_HISTORICAL_RECORDS' });
-      await tx.user.delete({ where: { id: userId } });
+      // Keep the row so financial records retain their collector attribution.
+      await tx.user.update({ where: { id: userId }, data: { isActive: false } });
     });
     return { id: userId };
   }
@@ -607,7 +642,8 @@ export class AdminPeopleController {
   ) {
     return this.people.manageStudentAccess(this.id(id), body, request.user);
   }
-  @Post('students/:id/delete')
+  @Delete('students/:id')
+  @AdminLevels('MAIN')
   deleteStudent(
     @Param('id') id: string,
     @Req() request: AuthRequest,
@@ -622,7 +658,8 @@ export class AdminPeopleController {
   ) {
     return this.people.updateUser(this.id(id), body, request.user);
   }
-  @Post('users/:id/delete')
+  @Delete('users/:id')
+  @AdminLevels('MAIN')
   deleteUser(@Param('id') id: string, @Req() request: AuthRequest) {
     return this.people.deleteUser(this.id(id), request.user);
   }

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Module,
   Param,
@@ -17,7 +18,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import type { AuthRequest } from '../auth/auth.types';
-import { Roles } from '../auth/roles.guard';
+import { AdminLevels, Roles } from '../auth/roles.guard';
 import { PaymentsService } from './payments.service';
 import { StorageModule } from '../storage/storage.module';
 import {
@@ -42,6 +43,11 @@ export class PaymentsController {
   }
   @Get(':id/receipt') receipt(@Param('id', ParseIntPipe) id: number) {
     return this.payments.receipt(id);
+  }
+  @Delete(':id')
+  @AdminLevels('MAIN')
+  delete(@Param('id', ParseIntPipe) id: number) {
+    return this.payments.delete(id);
   }
   @Get(':id/evidence')
   async evidence(

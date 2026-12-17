@@ -43,7 +43,7 @@ describe('Enrollment payments (PostgreSQL)', () => {
   const payment = {
     amount: '200',
     paymentDate: '2026-09-13',
-    paymentMethod: 'TRANSFER',
+    paymentMethod: 'QR',
     reference: 'R-123',
     notes: 'First payment',
     payerName: 'Juan Pérez García',
@@ -236,6 +236,8 @@ describe('Enrollment payments (PostgreSQL)', () => {
       { paymentMethod: 'INVALID' },
       { paymentMethod: 'CARD' },
       { paymentMethod: 'OTHER' },
+      { paymentMethod: 'TRANSFER' },
+      { paymentMethod: 'PLIN' },
       { reference: {} },
     ])
       await post({ ...payment, ...changes }).expect(400);
@@ -266,7 +268,7 @@ describe('Enrollment payments (PostgreSQL)', () => {
       expect.objectContaining({
         enrollmentId,
         amount: '200',
-        paymentMethod: 'TRANSFER',
+        paymentMethod: 'QR',
         reference: 'R-123',
         notes: 'First payment',
       }),

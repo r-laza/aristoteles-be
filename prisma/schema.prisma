@@ -336,6 +336,7 @@ enum PaymentMethod {
   YAPE
   PLIN
   OTHER
+  QR
 }
 
 enum PaymentType {

@@ -1,6 +1,7 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   SetMetadata,
 } from '@nestjs/common';
@@ -24,10 +25,12 @@ export class RolesGuard implements CanActivate {
       [context.getHandler(), context.getClass()],
     );
     const user = context.switchToHttp().getRequest<AuthRequest>().user;
-    return (
+    const allowed =
       (!roles || roles.includes(user.role)) &&
       (!adminLevels ||
-        (user.adminLevel !== null && adminLevels.includes(user.adminLevel)))
-    );
+        (user.adminLevel !== null && adminLevels.includes(user.adminLevel)));
+    if (!allowed)
+      throw new ForbiddenException({ code: 'INSUFFICIENT_PERMISSIONS' });
+    return true;
   }
 }

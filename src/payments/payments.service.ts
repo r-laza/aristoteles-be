@@ -20,13 +20,7 @@ import {
   sanitizedStorageKey,
   StorageService,
 } from '../storage/storage.service';
-
-const NEW_PAYMENT_METHODS: readonly PaymentMethod[] = [
-  PaymentMethod.CASH,
-  PaymentMethod.TRANSFER,
-  PaymentMethod.YAPE,
-  PaymentMethod.PLIN,
-];
+import { NEW_PAYMENT_METHODS } from './payment-methods';
 
 function optionalText(value: unknown, max: number): string | null {
   if (value === undefined || value === null || value === '') return null;
@@ -85,6 +79,37 @@ export class PaymentsService {
     private readonly storage: StorageService,
     private readonly cycles: CyclesService,
   ) {}
+
+  async delete(paymentId: number) {
+    const evidence = await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<{ id: number }[]>`
+        SELECT "id" FROM "Payment" WHERE "id" = ${paymentId} FOR UPDATE
+      `;
+      if (!rows.length) throw new NotFoundException();
+      const payment = await tx.payment.delete({
+        where: { id: paymentId },
+        select: {
+          paymentEvidenceKey: true,
+          paymentEvidenceStorage: true,
+        },
+      });
+      return payment;
+    });
+    if (evidence.paymentEvidenceKey) {
+      try {
+        await this.storage.delete(
+          evidence.paymentEvidenceKey,
+          evidence.paymentEvidenceStorage as 'local' | 's3' | null,
+        );
+      } catch (error) {
+        this.logger.error(
+          `Failed to delete payment evidence ${sanitizedStorageKey(evidence.paymentEvidenceKey)}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+    }
+    return { id: paymentId };
+  }
   async balances(cycleId: number) {
     if (
       !(await this.prisma.academicCycle.findUnique({

@@ -1,13 +1,14 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Module,
   Param,
   ParseIntPipe,
   Post,
 } from '@nestjs/common';
-import { Roles } from '../auth/roles.guard';
+import { AdminLevels, Roles } from '../auth/roles.guard';
 import { CyclesService } from './cycles.service';
 import { AcademicCycleStatus } from '@prisma/client';
 
@@ -57,19 +58,25 @@ export class CyclesController {
   ) {
     return this.cycles.configureCycleBranch(id, body);
   }
-  @Post(':id/branches/:branchId/delete') deleteBranch(
+  @Delete(':id/branches/:branchId')
+  @AdminLevels('MAIN')
+  deleteBranch(
     @Param('id', ParseIntPipe) id: number,
     @Param('branchId', ParseIntPipe) branchId: number,
   ) {
     return this.cycles.deleteCycleBranch(id, branchId);
   }
-  @Post(':id/groups/:groupId/delete') deleteGroup(
+  @Delete(':id/groups/:groupId')
+  @AdminLevels('MAIN')
+  deleteGroup(
     @Param('id', ParseIntPipe) id: number,
     @Param('groupId', ParseIntPipe) groupId: number,
   ) {
     return this.cycles.deleteCycleGroup(id, groupId);
   }
-  @Post(':id/delete') delete(@Param('id', ParseIntPipe) id: number) {
+  @Delete(':id')
+  @AdminLevels('MAIN')
+  delete(@Param('id', ParseIntPipe) id: number) {
     return this.cycles.deleteCycle(id);
   }
   @Post(':id/activate') activate(@Param('id', ParseIntPipe) id: number) {
@@ -121,6 +128,11 @@ export class BranchesController {
   ) {
     return this.cycles.saveBranch(body, id);
   }
+  @Delete(':id')
+  @AdminLevels('MAIN')
+  delete(@Param('id', ParseIntPipe) id: number) {
+    return this.cycles.deleteBranch(id);
+  }
 }
 @Controller('admin/groups')
 @Roles('ADMIN')
@@ -132,7 +144,9 @@ export class GroupsController {
   @Post() create(@Body() body: unknown) {
     return this.cycles.saveGroup(body);
   }
-  @Post(':id/delete') delete(@Param('id', ParseIntPipe) id: number) {
+  @Delete(':id')
+  @AdminLevels('MAIN')
+  delete(@Param('id', ParseIntPipe) id: number) {
     return this.cycles.deleteGroup(id);
   }
   @Post(':id') edit(
@@ -152,7 +166,9 @@ export class FeesController {
   @Post() create(@Body() body: unknown) {
     return this.cycles.saveFee(body);
   }
-  @Post(':id/delete') delete(@Param('id', ParseIntPipe) id: number) {
+  @Delete(':id')
+  @AdminLevels('MAIN')
+  delete(@Param('id', ParseIntPipe) id: number) {
     return this.cycles.deleteFee(id);
   }
   @Post(':id') edit(
@@ -172,7 +188,9 @@ export class PensionsController {
   @Post() create(@Body() body: unknown) {
     return this.cycles.savePension(body);
   }
-  @Post(':id/delete') delete(@Param('id', ParseIntPipe) id: number) {
+  @Delete(':id')
+  @AdminLevels('MAIN')
+  delete(@Param('id', ParseIntPipe) id: number) {
     return this.cycles.deletePension(id);
   }
   @Post(':id') edit(
