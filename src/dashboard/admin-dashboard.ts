@@ -206,6 +206,7 @@ export function aggregateAdminDashboard(
       pendingStudents,
       overdueStudents,
       totalCollected: collected.toFixed(2),
+      cycleTotal: collected.plus(outstanding).toFixed(2),
       outstandingBalance: outstanding.toFixed(2),
       overdueBalance: overdueBalance.toFixed(2),
       enrollmentCollected: enrollmentCollected.toFixed(2),

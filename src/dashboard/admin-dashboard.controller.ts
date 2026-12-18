@@ -81,6 +81,44 @@ export class AdminDashboardController {
     });
   }
 
+  @Get('pension-control')
+  pensionControl(
+    @Query('branchId', new ParseIntPipe({ optional: true })) branchId?: number,
+    @Query('cycleId', new ParseIntPipe({ optional: true })) cycleId?: number,
+    @Query('groupId', new ParseIntPipe({ optional: true })) groupId?: number,
+    @Query('page', new ParseIntPipe({ optional: true })) page = 1,
+  ) {
+    return this.dashboardService.pensionControl({
+      branchId,
+      cycleId,
+      groupId,
+      page,
+    });
+  }
+
+  @Get('pension-control/export')
+  async pensionControlExport(
+    @Res() response: Response,
+    @Query('branchId', new ParseIntPipe({ optional: true })) branchId?: number,
+    @Query('cycleId', new ParseIntPipe({ optional: true })) cycleId?: number,
+    @Query('groupId', new ParseIntPipe({ optional: true })) groupId?: number,
+  ) {
+    const content = await this.dashboardService.pensionControlExport({
+      branchId,
+      cycleId,
+      groupId,
+    });
+    response.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    response.setHeader(
+      'Content-Disposition',
+      `attachment; filename="control_de_pagos_${institutionToday()}.xlsx"`,
+    );
+    response.send(Buffer.from(content));
+  }
+
   @Get('debtors/export')
   async overdueExport(
     @Res() response: Response,

@@ -135,7 +135,7 @@ export class PaymentsService {
         pensionAmount: true,
         pensionDueDay: true,
         academicCycle: {
-          select: { name: true, startDate: true, endDate: true },
+          select: { name: true, category: true, startDate: true, endDate: true },
         },
         student: {
           select: {

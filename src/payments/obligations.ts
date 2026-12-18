@@ -54,8 +54,8 @@ export function paymentStatus(
 }
 
 // Account-level status shared by the dashboard and Gestión de pagos.
-// Overdue debt wins, followed by partial payments. A fully unpaid obligation
-// is pending only when it is currently due or inside the configured window.
+// The module and first installment are initial obligations. Later installments
+// only affect the account when their due date enters the configured window.
 export function accountStatus(
   charges: ReturnType<typeof obligations>,
   today = institutionToday(),
@@ -68,16 +68,13 @@ export function accountStatus(
     pending.some((charge) => charge.dueDate !== null && charge.dueDate < today)
   )
     return 'OVERDUE';
-  if (pending.some((charge) => charge.amountPaid.greaterThan(0)))
-    return 'PARTIAL';
   const warningThrough = calendarDatePlusDays(today, warningDays);
-  if (
-    pending.some(
-      (charge) => charge.dueDate === null || charge.dueDate <= warningThrough,
-    )
-  )
-    return 'PENDING';
-  return 'PAID';
+  const relevant = pending.filter(
+    (charge) =>
+      charge.initialRequired ||
+      (charge.dueDate !== null && charge.dueDate <= warningThrough),
+  );
+  return relevant.length ? 'PENDING' : 'PAID';
 }
 
 export function obligations(
@@ -91,7 +88,11 @@ export function obligations(
     pensionDiscountAmount?: Prisma.Decimal | null;
     pensionAmount: Prisma.Decimal | null;
     pensionDueDay: number | null;
-    academicCycle: { startDate: Date; endDate: Date };
+    academicCycle: {
+      startDate: Date;
+      endDate: Date;
+      category?: 'SCHOOL' | 'PREUNIVERSITY';
+    };
     payments: {
       amount: Prisma.Decimal;
       paymentType: string;
@@ -99,6 +100,7 @@ export function obligations(
     }[];
     pensionObligations?: {
       period: string;
+      name?: string;
       baseAmount: Prisma.Decimal;
       discountAmount: Prisma.Decimal;
       amount: Prisma.Decimal;
@@ -114,6 +116,8 @@ export function obligations(
     originalAmount: Prisma.Decimal;
     discountAmount: Prisma.Decimal;
     dueDate: string | null;
+    name: string | null;
+    initialRequired: boolean;
   }[] = [
     {
       paymentType: 'ENROLLMENT',
@@ -124,10 +128,12 @@ export function obligations(
         enrollment.finalAmount.plus(enrollment.discountAmount ?? 0),
       discountAmount: enrollment.discountAmount ?? new Prisma.Decimal(0),
       dueDate: null,
+      name: null,
+      initialRequired: enrollment.academicCycle.category !== 'PREUNIVERSITY',
     },
   ];
   if (enrollment.pensionObligations?.length) {
-    for (const obligation of enrollment.pensionObligations) {
+    for (const [index, obligation] of enrollment.pensionObligations.entries()) {
       definitions.push({
         paymentType: 'PENSION',
         period: obligation.period,
@@ -135,16 +141,18 @@ export function obligations(
         originalAmount: obligation.baseAmount,
         discountAmount: obligation.discountAmount,
         dueDate: obligation.dueDate.toISOString().slice(0, 10),
+        name: obligation.name ?? null,
+        initialRequired: index === 0,
       });
     }
   } else if (
     enrollment.pensionAmount !== null &&
     enrollment.pensionDueDay !== null
   ) {
-    for (const period of cyclePeriods(
+    for (const [index, period] of cyclePeriods(
       enrollment.pensionStartDate ?? enrollment.academicCycle.startDate,
       enrollment.pensionEndDate ?? enrollment.academicCycle.endDate,
-    )) {
+    ).entries()) {
       const [year, month] = period.split('-').map(Number);
       const day = Math.min(
         enrollment.pensionDueDay,
@@ -159,6 +167,8 @@ export function obligations(
         discountAmount:
           enrollment.pensionDiscountAmount ?? new Prisma.Decimal(0),
         dueDate: `${period}-${String(day).padStart(2, '0')}`,
+        name: null,
+        initialRequired: index === 0,
       });
     }
   }
